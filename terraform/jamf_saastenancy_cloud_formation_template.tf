@@ -1,7 +1,8 @@
 # Variables
 variable "KeyName" {
-  description = "Name of an existing EC2 KeyPair to enable SSH access to the instance"
+  description = "Optional EC2 KeyPair name. Leave empty (recommended); the security group does not open SSH, use SSM Session Manager for shell access."
   type        = string
+  default     = ""
 }
 variable "InstanceType" {
   description = "EC2 instance type"
@@ -169,6 +170,12 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "ProfileBucket" {
   }
 }
 
+# Session Manager access in place of SSH
+resource "aws_iam_role_policy_attachment" "SaaSTenancyInstanceSsmCore" {
+  role       = aws_iam_role.SaaSTenancyInstanceRole.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
 resource "aws_iam_role_policy" "SaaSTenancyInstanceProfilePolicy" {
   name = "SaaSTenancyInstanceProfilePolicy-${random_id.ssm_suffix.hex}"
   role = aws_iam_role.SaaSTenancyInstanceRole.id
@@ -193,7 +200,7 @@ resource "aws_iam_instance_profile" "SaaSTenancyInstanceProfile" {
 resource "aws_instance" "SaaSTenancyNginx" {
   instance_type          = var.InstanceType
   vpc_security_group_ids = [aws_security_group.InstanceSecurityGroup.id]
-  key_name               = var.KeyName
+  key_name               = var.KeyName != "" ? var.KeyName : null
   ami                    = local.region_amis[var.aws_region]
   subnet_id              = var.SubnetId
   user_data_base64       = base64gzip(local.init_script)

@@ -71,6 +71,16 @@ The instance uploads the generated `JSCP_Proxy_Cert.mobileconfig` to a private, 
 - Because the template now creates an IAM role, deploy it with `--capabilities CAPABILITY_IAM`.
 - The bucket is retained when the stack is deleted. Empty and delete it by hand afterwards. The Terraform deployment destroys its bucket with the rest of the resources.
 
+## Shell access
+
+SSH is not opened by the security group. The instance role includes `AmazonSSMManagedInstanceCore`, so use Session Manager instead:
+
+```
+aws ssm start-session --target <InstanceId>
+```
+
+`KeyName` is now optional and should normally be left empty. The instance needs outbound HTTPS to the SSM endpoints (the default security group egress allows this).
+
 ## Jamf Security Cloud:
 
 Using Custom DNS hostname mapping, an administrator can map specified domain hostnames to the custom IP addresses allocated with the EC2 instance. Once configured, users attempting to access accounts.google.com from their device would be routed to the EC2 Elastic IP proxy created via the CloudFormation template. The custom headers would be injected into the HTTP requests and then forwarded to the destination.

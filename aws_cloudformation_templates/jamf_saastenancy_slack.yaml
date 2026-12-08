@@ -49,9 +49,9 @@ Mappings:
 
 Parameters:
   KeyName:
-    Description: Name of an existing EC2 KeyPair to enable SSH access to the instance
-    Type: AWS::EC2::KeyPair::KeyName
-    ConstraintDescription: Must be the name of an existing EC2 KeyPair.
+    Description: Optional EC2 KeyPair name. Leave empty (recommended); the security group does not open SSH, use SSM Session Manager for shell access.
+    Type: String
+    Default: ""
   InstanceType:
     Description: EC2 instance type
     Type: String
@@ -72,6 +72,9 @@ Parameters:
   SubnetId:
     Description: Subnet Id where the instance will be launched
     Type: AWS::EC2::Subnet::Id
+
+Conditions:
+  HasKeyName: !Not [!Equals [!Ref KeyName, ""]]
 
 Resources:
   InstanceSecurityGroup:
@@ -109,6 +112,8 @@ Resources:
   InstanceRole:
     Type: AWS::IAM::Role
     Properties:
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -141,7 +146,7 @@ Resources:
       InstanceType: !Ref InstanceType
       SecurityGroupIds:
         - !Ref InstanceSecurityGroup
-      KeyName: !Ref KeyName
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref "AWS::NoValue"]
       ImageId: !FindInMap [RegionAMIs, !Ref "AWS::Region", AMI]
       SubnetId: !Ref SubnetId
       MetadataOptions:
