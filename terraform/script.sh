@@ -63,6 +63,7 @@ server {
     ssl_certificate     /etc/nginx/server.crt;
     ssl_certificate_key /etc/nginx/server.key;
     location / {
+        include /etc/nginx/tenant_headers.conf;
         proxy_ssl_verify on;
         proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
         proxy_ssl_verify_depth 2;
@@ -79,6 +80,7 @@ server {
     ssl_certificate     /etc/nginx/server.crt;
     ssl_certificate_key /etc/nginx/server.key;
     location / {
+        include /etc/nginx/tenant_headers.conf;
         proxy_ssl_verify on;
         proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
         proxy_ssl_verify_depth 2;
@@ -126,154 +128,76 @@ subjectAltName = DNS:dropbox.com, DNS:*.dropbox.com
 DROPBOX
 fi
 
-# Checking if domain is multiple
-# Check if the string contains a space and if so convert to array
-if echo "$domain" | grep -q " "; then
-    echo "Multiple Domains splitting into Array" > /tmp/log.txt
-    # If it does, split the string into an array using IFS and read
-    IFS=' ' read -r -a array <<< "$domain"
-    
-    # Loop through the array and append each element to the new variable
-    for element in "$${array[@]}"
-    do
-        if [[ $header_type == "Google" ]]; then
+# TenantDomain is one or more domains separated by spaces. Every supported header takes a
+# comma-separated list, so join them instead of emitting one header line per domain.
+header_value=$(echo "$domain" | tr -s ' ' ',')
+
+if [[ $header_type == "Google" ]]; then
   # Creating CSR for Google
   openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/google.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.google.com"
   # Signing the CSR with internal CA
   openssl x509 -req -in /etc/nginx/google.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-  nginx_header+="
-proxy_set_header 'X-GooGApps-Allowed-Domains' $element;"
-  nginx_proxy_pass="
-proxy_pass https://accounts.google.com;
-proxy_ssl_verify on;
-proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-proxy_ssl_verify_depth 2;
-proxy_ssl_server_name on;
-proxy_ssl_name accounts.google.com;
-proxy_redirect '~*^https?://(?!(?:accounts\.google\.com|(?:[^/.]+\.)+google\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
 
-        elif [[ $header_type == "Microsoft" ]]; then
+  nginx_header="
+        proxy_set_header 'X-GooGApps-Allowed-Domains' $header_value;"
+  nginx_proxy_pass="
+        proxy_pass https://accounts.google.com;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+        proxy_ssl_verify_depth 2;
+        proxy_ssl_server_name on;
+        proxy_ssl_name accounts.google.com;
+        proxy_redirect '~*^https?://(?!(?:accounts\.google\.com|(?:[^/.]+\.)+google\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
+elif [[ $header_type == "Microsoft" ]]; then
+  # Creating CSR for Microsoft
   openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/microsoft.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=stamp2.login.microsoftonline.com"
   # Signing the CSR with internal CA
   openssl x509 -req -in /etc/nginx/microsoft.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-  nginx_header+="
-      proxy_set_header 'Restrict-Access-To-Tenants' $element;
-      proxy_set_header 'Restrict-Access-Context' $element;"
-  nginx_proxy_pass="
-      proxy_pass https://login.microsoftonline.com;
-      proxy_ssl_verify on;
-      proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-      proxy_ssl_verify_depth 2;
-      proxy_ssl_server_name on;
-      proxy_ssl_name login.microsoftonline.com;
-proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
 
-        elif [[ $header_type == "Slack" ]]; then
+  nginx_header="
+        proxy_set_header 'Restrict-Access-To-Tenants' $header_value;
+        proxy_set_header 'Restrict-Access-Context' $header_value;"
+  nginx_proxy_pass="
+        proxy_pass https://login.microsoftonline.com;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+        proxy_ssl_verify_depth 2;
+        proxy_ssl_server_name on;
+        proxy_ssl_name login.microsoftonline.com;
+        proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
+elif [[ $header_type == "Slack" ]]; then
   # Creating CSR for Slack
   openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/slack.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=slack.com"
   # Signing the CSR with internal CA
   openssl x509 -req -in /etc/nginx/slack.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-  nginx_header+="
-      proxy_set_header 'X-Slack-Allowed-Workspaces-Requester' $element;
-      proxy_set_header 'X-Slack-Allowed-Workspaces' $element;"
-  nginx_proxy_pass="
-      proxy_pass https://slack.com/signin;
-      proxy_ssl_verify on;
-      proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-      proxy_ssl_verify_depth 2;
-      proxy_ssl_server_name on;
-      proxy_ssl_name slack.com;
-proxy_redirect '~*^https?://(?!(?:slack\.com|(?:[^/.]+\.)+slack\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
 
-        elif [[ $header_type == "Dropbox" ]]; then
+  nginx_header="
+        proxy_set_header 'X-Slack-Allowed-Workspaces-Requester' $header_value;
+        proxy_set_header 'X-Slack-Allowed-Workspaces' $header_value;"
+  nginx_proxy_pass="
+        proxy_pass https://slack.com/signin;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+        proxy_ssl_verify_depth 2;
+        proxy_ssl_server_name on;
+        proxy_ssl_name slack.com;
+        proxy_redirect '~*^https?://(?!(?:slack\.com|(?:[^/.]+\.)+slack\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
+elif [[ $header_type == "Dropbox" ]]; then
   # Creating CSR for Dropbox
   openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/dropbox.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.dropbox.com"
   # Signing the CSR with internal CA
   openssl x509 -req -in /etc/nginx/dropbox.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-  nginx_header+="
-      proxy_set_header 'X-Dropbox-allowed-Team-Ids' $element;"
+
+  nginx_header="
+        proxy_set_header 'X-Dropbox-allowed-Team-Ids' $header_value;"
   nginx_proxy_pass="
-      proxy_pass https://www.dropbox.com/login;
-      proxy_ssl_verify on;
-      proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-      proxy_ssl_verify_depth 2;
-      proxy_ssl_server_name on;
-      proxy_ssl_name www.dropbox.com;
-proxy_redirect '~*^https?://(?!(?:dropbox\.com|(?:[^/.]+\.)+dropbox\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-
-        fi
-    done
-    
-else
-    
-    
-    if [[ $header_type == "Google" ]]; then
-        # Creating CSR for Google
-        openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/google.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.google.com"
-        # Signing the CSR with internal CA
-        openssl x509 -req -in /etc/nginx/google.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-        nginx_header="
-proxy_set_header 'X-GooGApps-Allowed-Domains' $domain;"
-        nginx_proxy_pass="
-proxy_pass https://accounts.google.com;
-proxy_ssl_verify on;
-proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-proxy_ssl_verify_depth 2;
-proxy_ssl_server_name on;
-proxy_ssl_name accounts.google.com;
-proxy_redirect '~*^https?://(?!(?:accounts\.google\.com|(?:[^/.]+\.)+google\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-
-    elif [[ $header_type == "Microsoft" ]]; then
-        # Creating CSR for Microsoft
-        openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/microsoft.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=stamp2.login.microsoftonline.com"
-        # Signing the CSR with internal CA
-        openssl x509 -req -in /etc/nginx/microsoft.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-        nginx_header="
-      proxy_set_header 'Restrict-Access-To-Tenants' $domain;
-      proxy_set_header 'Restrict-Access-Context' $domain;"
-        nginx_proxy_pass="
-      proxy_pass https://login.microsoftonline.com;
-      proxy_ssl_verify on;
-      proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-      proxy_ssl_verify_depth 2;
-      proxy_ssl_server_name on;
-      proxy_ssl_name login.microsoftonline.com;
-proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-
-    elif [[ $header_type == "Slack" ]]; then
-        # Creating CSR for Slack
-        openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/slack.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=slack.com"
-        # Signing the CSR with internal CA
-        openssl x509 -req -in /etc/nginx/slack.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-        nginx_header="
-      proxy_set_header 'X-Slack-Allowed-Workspaces-Requester' $domain;
-      proxy_set_header 'X-Slack-Allowed-Workspaces' $domain;"
-        nginx_proxy_pass="
-      proxy_pass https://slack.com/signin;
-      proxy_ssl_verify on;
-      proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-      proxy_ssl_verify_depth 2;
-      proxy_ssl_server_name on;
-      proxy_ssl_name slack.com;
-proxy_redirect '~*^https?://(?!(?:slack\.com|(?:[^/.]+\.)+slack\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-
-    elif [[ $header_type == "Dropbox" ]]; then
-        # Creating CSR for Dropbox
-        openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/dropbox.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.dropbox.com"
-        # Signing the CSR with internal CA
-        openssl x509 -req -in /etc/nginx/dropbox.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-        nginx_header="
-      proxy_set_header 'X-Dropbox-allowed-Team-Ids' $domain;"
-        nginx_proxy_pass="
-      proxy_pass https://www.dropbox.com/login;
-      proxy_ssl_verify on;
-      proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-      proxy_ssl_verify_depth 2;
-      proxy_ssl_server_name on;
-      proxy_ssl_name www.dropbox.com;
-proxy_redirect '~*^https?://(?!(?:dropbox\.com|(?:[^/.]+\.)+dropbox\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-
-    fi
+        proxy_pass https://www.dropbox.com/login;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+        proxy_ssl_verify_depth 2;
+        proxy_ssl_server_name on;
+        proxy_ssl_name www.dropbox.com;
+        proxy_redirect '~*^https?://(?!(?:dropbox\.com|(?:[^/.]+\.)+dropbox\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
 fi
 
 # Create MobileConfig to upload
@@ -394,24 +318,23 @@ PROFILE
 sudo chown -R www-data:www-data /var/www/html
 sudo chmod -R 755 /var/www/html
 
-profile_b64=$(base64 -w0 /var/www/html/JSCP_Proxy_Cert.mobileconfig)
-aws ssm put-parameter --region '${AwsRegion}' --name '${SsmParameterName}' --type String --value "$profile_b64" --overwrite
+# Hand the profile to the operator through a private S3 bucket; retry briefly while the instance role propagates
+for attempt in 1 2 3 4 5 6; do
+  aws s3 cp /var/www/html/JSCP_Proxy_Cert.mobileconfig 's3://${ProfileBucket}/${ProfileKey}' --region '${AwsRegion}' --content-type application/x-apple-aspen-config && break
+  [ "$attempt" -eq 6 ] && { echo "profile upload to S3 failed" >&2; exit 1; }
+  sleep 10
+done
 
 echo $nginx_header > /tmp/nginx_header
 echo $nginx_proxy_pass > /tmp/nginx_proxy_pass
+if [[ $header_type == "Microsoft" ]]; then
+  printf '%s\n' "$nginx_header" > /etc/nginx/tenant_headers.conf
+fi
 
 cat <<EOFINNER2 > /etc/nginx/conf.d/jscproxy.conf
 server {
     listen 80;
     
-    # Define the specific path for the .mobileconfig file download
-    location = /download {
-        root /var/www/html; # Update this to the directory containing your .mobileconfig file
-        default_type application/x-apple-aspen-config; # MIME type for .mobileconfig files.
-        add_header Content-Disposition "attachment; filename=JSCP_Proxy_Cert.mobileconfig";
-        try_files /JSCP_Proxy_Cert.mobileconfig =404;
-    }
-
     # Redirect all other traffic from HTTP to HTTPS
     location / {
         return 301 https://\$host\$request_uri;

@@ -78,13 +78,15 @@ locals {
     Dropbox   = ["www.dropbox.com"]
   }
 
-  ssm_parameter_name = "/saastenancy-${random_id.ssm_suffix.hex}/profile"
+  profile_bucket = "saastenancy-profile-${random_id.ssm_suffix.hex}"
+  profile_key    = "JSCP_Proxy_Cert.mobileconfig"
 
   init_script = templatefile("${path.module}/script.sh", {
-    SaaSApplication       = var.SaaSApplication
-    TenantDomain          = var.TenantDomain
-    SsmParameterName      = local.ssm_parameter_name
-    AwsRegion             = var.aws_region
+    SaaSApplication = var.SaaSApplication
+    TenantDomain    = var.TenantDomain
+    ProfileBucket   = local.profile_bucket
+    ProfileKey      = local.profile_key
+    AwsRegion       = var.aws_region
   })
 
   domain_array = local.saas_login_hostnames[var.SaaSApplication]
@@ -143,17 +145,41 @@ resource "aws_iam_role" "SaaSTenancyInstanceRole" {
   })
 }
 
-resource "aws_iam_role_policy" "SaaSTenancyInstanceSsmPolicy" {
-  name = "SaaSTenancyInstanceSsmPolicy-${random_id.ssm_suffix.hex}"
+# Private bucket the instance uploads the mobileconfig to; the operator reads it with their own credentials
+resource "aws_s3_bucket" "ProfileBucket" {
+  bucket        = local.profile_bucket
+  force_destroy = true
+}
+
+resource "aws_s3_bucket_public_access_block" "ProfileBucket" {
+  bucket                  = aws_s3_bucket.ProfileBucket.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "ProfileBucket" {
+  bucket = aws_s3_bucket.ProfileBucket.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "SaaSTenancyInstanceProfilePolicy" {
+  name = "SaaSTenancyInstanceProfilePolicy-${random_id.ssm_suffix.hex}"
   role = aws_iam_role.SaaSTenancyInstanceRole.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Action   = "ssm:PutParameter"
+        Action   = "s3:PutObject"
         Effect   = "Allow"
-        Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_parameter_name}"
+        Resource = "${aws_s3_bucket.ProfileBucket.arn}/${local.profile_key}"
       }
     ]
   })

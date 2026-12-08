@@ -89,9 +89,52 @@ Resources:
           ToPort: 80
           CidrIp: 0.0.0.0/0
 
+  # Private bucket the instance uploads the mobileconfig to; the operator reads it with their own credentials.
+  # Retained on stack deletion so a non-empty bucket cannot block the delete; remove it by hand afterwards.
+  ProfileBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: UploadProfile
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${ProfileBucket.Arn}/JSCP_Proxy_Cert.mobileconfig"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
   EC2Instance:
     Type: AWS::EC2::Instance
     Properties:
+      IamInstanceProfile: !Ref InstanceProfile
       Tags:
         - Key: Name
           Value: !Ref AWS::StackName
@@ -130,48 +173,22 @@ Resources:
           subjectAltName = DNS:dropbox.com, DNS:*.dropbox.com
           SERVEREXT
 
-          # Checking if domain is multiple
-          # Check if the string contains a space and if so convert to array
-          if echo "$domain" | grep -q " "; then
-              echo "Multiple Domains splitting into Array" > /tmp/log.txt
-              # If it does, split the string into an array using IFS and read
-              IFS=' ' read -r -a array <<< "$domain"
+          # Creating CSR for Dropbox
+          openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/dropbox.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.dropbox.com"
+          # Signing the CSR with internal CA
+          openssl x509 -req -in /etc/nginx/dropbox.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
 
-              # Loop through the array and append each element to the new variable
-              for element in "${!array[@]}"
-              do
-                  # Creating CSR for Dropbox
-                  openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/dropbox.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.dropbox.com"
-                  # Signing the CSR with internal CA
-                  openssl x509 -req -in /etc/nginx/dropbox.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-                  nginx_header+="
-                                                  proxy_set_header 'X-Dropbox-allowed-Team-Ids' $element;"
-                  nginx_proxy_pass="
-                                                  proxy_pass https://www.dropbox.com/login;
-                                                  proxy_ssl_verify on;
-                                                  proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-                                                  proxy_ssl_verify_depth 2;
-                                                  proxy_ssl_server_name on;
-                                                  proxy_ssl_name www.dropbox.com;
-                                                  proxy_redirect '~*^https?://(?!(?:dropbox\.com|(?:[^/.]+\.)+dropbox\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-              done
-
-          else
-              # Creating CSR for Dropbox
-              openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/dropbox.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=*.dropbox.com"
-              # Signing the CSR with internal CA
-              openssl x509 -req -in /etc/nginx/dropbox.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-              nginx_header="
-                                              proxy_set_header 'X-Dropbox-allowed-Team-Ids' $domain;"
-              nginx_proxy_pass="
-                                              proxy_pass https://www.dropbox.com/login;
-                                              proxy_ssl_verify on;
-                                              proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-                                              proxy_ssl_verify_depth 2;
-                                              proxy_ssl_server_name on;
-                                              proxy_ssl_name www.dropbox.com;
-                                              proxy_redirect '~*^https?://(?!(?:dropbox\.com|(?:[^/.]+\.)+dropbox\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-          fi
+          header_value=$(echo "$domain" | tr -s ' ' ',')
+          nginx_header="
+                                          proxy_set_header 'X-Dropbox-allowed-Team-Ids' $header_value;"
+          nginx_proxy_pass="
+                                          proxy_pass https://www.dropbox.com/login;
+                                          proxy_ssl_verify on;
+                                          proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+                                          proxy_ssl_verify_depth 2;
+                                          proxy_ssl_server_name on;
+                                          proxy_ssl_name www.dropbox.com;
+                                          proxy_redirect '~*^https?://(?!(?:dropbox\.com|(?:[^/.]+\.)+dropbox\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
 
           # Create MobileConfig to upload
           root_cert_body=$(openssl base64 -in /etc/nginx/rootCA.pem | tr -d '\n')
@@ -291,20 +308,19 @@ Resources:
           sudo chown -R www-data:www-data /var/www/html
           sudo chmod -R 755 /var/www/html
 
+          # Hand the profile to the operator through the private S3 bucket; retry briefly while the instance role propagates
+          for attempt in 1 2 3 4 5 6; do
+            aws s3 cp /var/www/html/JSCP_Proxy_Cert.mobileconfig "s3://${ProfileBucket}/JSCP_Proxy_Cert.mobileconfig" --region "${AWS::Region}" --content-type application/x-apple-aspen-config && break
+            [ "$attempt" -eq 6 ] && { echo "profile upload to S3 failed" >&2; exit 1; }
+            sleep 10
+          done
+
           echo $nginx_header > /tmp/nginx_header
           echo $nginx_proxy_pass > /tmp/nginx_proxy_pass
 
           cat <<EOF > /etc/nginx/conf.d/jscproxy.conf
           server {
               listen 80;
-
-              # Define the specific path for the .mobileconfig file download
-              location = /download {
-                  root /var/www/html; # Update this to the directory containing your .mobileconfig file
-                  default_type application/x-apple-aspen-config; # MIME type for .mobileconfig files.
-                  add_header Content-Disposition "attachment; filename=JSCP_Proxy_Cert.mobileconfig";
-                  try_files /JSCP_Proxy_Cert.mobileconfig =404;
-              }
 
               # Redirect all other traffic from HTTP to HTTPS
               location / {
@@ -361,7 +377,9 @@ Outputs:
   PublicIP:
     Description: The Public IP address of the instance please add this as your JSC custom gateway address
     Value: !GetAtt ElasticIP.PublicIp
+  ProfileBucketName:
+    Description: Private S3 bucket holding the mobile profile
+    Value: !Ref ProfileBucket
   ProfileDownload:
-    Description: Please click and download the mobile profile and then upload to Jamf Pro
-    Value:
-      !Sub "http://${ElasticIP.PublicIp}/download"
+    Description: Run this with your AWS credentials to download the mobile profile, then upload it to Jamf Pro
+    Value: !Sub "aws s3 cp s3://${ProfileBucket}/JSCP_Proxy_Cert.mobileconfig . --region ${AWS::Region}"

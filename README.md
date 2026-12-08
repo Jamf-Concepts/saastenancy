@@ -35,8 +35,7 @@ When paired with Jamf Security Cloud's [Custom DNS Hostname Mapping](https://lea
     ├── jamf_saastenancy_cloud_formation_template.tf
     ├── script.sh
     ├── jscconfig.tf
-    ├── prosaasconfig.tf
-    └── proconfig.tf
+    └── prosaasconfig.tf
 ```
 
 ### Editing the CloudFormation templates
@@ -63,6 +62,14 @@ The `CertificateBody` and `CertificatePrivateKey` inputs (CloudFormation paramet
 - The supplied key never reached nginx: the per-app `openssl req -keyout server.key` step overwrote it.
 - Passing it put the private key in EC2 user data, Terraform state and `DescribeInstanceAttribute` output.
 - If you previously supplied a real key through these inputs, treat it as exposed and rotate it. Remove the inputs from any tfvars or parameter files.
+
+## Retrieving the certificate profile
+
+The instance uploads the generated `JSCP_Proxy_Cert.mobileconfig` to a private, encrypted S3 bucket. It is no longer served over plain HTTP, and port 80 now only redirects to HTTPS.
+
+- The instance role can only `s3:PutObject` that one key. Download the profile with your own AWS credentials; the stack's `ProfileDownload` output holds the exact `aws s3 cp` command.
+- Because the template now creates an IAM role, deploy it with `--capabilities CAPABILITY_IAM`.
+- The bucket is retained when the stack is deleted. Empty and delete it by hand afterwards. The Terraform deployment destroys its bucket with the rest of the resources.
 
 ## Jamf Security Cloud:
 
