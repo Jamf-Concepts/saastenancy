@@ -56,6 +56,14 @@ python3 generator/generate.py --check  # fail if a template is out of date
 - Dynamic Configuration: The template allows for dynamic configuration of Nginx based on parameters such as the domain and SaaS application type provided during stack creation. This flexibility enables the proxy server to adapt to different environments and use cases.
 - Elastic IP Association: An Elastic IP address is allocated and associated with the EC2 instance, providing a static public IP address for external access to the proxy server.
 
+## Breaking change: bring-your-own certificate removed
+
+The `CertificateBody` and `CertificatePrivateKey` inputs (CloudFormation parameters and Terraform variables) have been removed. The instance now always generates its own CA and server certificates.
+
+- The supplied key never reached nginx: the per-app `openssl req -keyout server.key` step overwrote it.
+- Passing it put the private key in EC2 user data, Terraform state and `DescribeInstanceAttribute` output.
+- If you previously supplied a real key through these inputs, treat it as exposed and rotate it. Remove the inputs from any tfvars or parameter files.
+
 ## Jamf Security Cloud:
 
 Using Custom DNS hostname mapping, an administrator can map specified domain hostnames to the custom IP addresses allocated with the EC2 instance. Once configured, users attempting to access accounts.google.com from their device would be routed to the EC2 Elastic IP proxy created via the CloudFormation template. The custom headers would be injected into the HTTP requests and then forwarded to the destination.
