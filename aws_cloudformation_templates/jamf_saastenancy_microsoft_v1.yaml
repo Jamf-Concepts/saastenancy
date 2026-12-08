@@ -138,6 +138,7 @@ Resources:
               ssl_certificate     /etc/nginx/server.crt;
               ssl_certificate_key /etc/nginx/server.key;
               location / {
+                  include /etc/nginx/tenant_headers.conf;
                   proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://$host$1;
                   proxy_ssl_verify on;
                   proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
@@ -154,6 +155,7 @@ Resources:
               ssl_certificate     /etc/nginx/server.crt;
               ssl_certificate_key /etc/nginx/server.key;
               location / {
+                  include /etc/nginx/tenant_headers.conf;
                   proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://$host$1;
                   proxy_ssl_verify on;
                   proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
@@ -182,50 +184,23 @@ Resources:
           }
           BLOCKEOF
 
-          # Checking if domain is multiple
-          # Check if the string contains a space and if so convert to array
-          if echo "$domain" | grep -q " "; then
-              echo "Multiple Domains splitting into Array" > /tmp/log.txt
-              # If it does, split the string into an array using IFS and read
-              IFS=' ' read -r -a array <<< "$domain"
+          # Creating CSR for Microsoft
+          openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/microsoft.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=stamp2.login.microsoftonline.com"
+          # Signing the CSR with internal CA
+          openssl x509 -req -in /etc/nginx/microsoft.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
 
-              # Loop through the array and append each element to the new variable
-              for element in "${!array[@]}"
-              do
-                  # Creating CSR for Microsoft
-                  openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/microsoft.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=stamp2.login.microsoftonline.com"
-                  # Signing the CSR with internal CA
-                  openssl x509 -req -in /etc/nginx/microsoft.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-                  nginx_header+="
-                                                  proxy_set_header 'Restrict-Access-To-Tenants' $element;
-                                                  proxy_set_header 'Restrict-Access-Context' $element;"
-                  nginx_proxy_pass="
-                                                  proxy_pass https://login.microsoftonline.com;
-                                                  proxy_ssl_verify on;
-                                                  proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-                                                  proxy_ssl_verify_depth 2;
-                                                  proxy_ssl_server_name on;
-                                                  proxy_ssl_name login.microsoftonline.com;
-                                                  proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-              done
-
-          else
-              # Creating CSR for Microsoft
-              openssl req -newkey rsa:2048 -keyout /etc/nginx/server.key -nodes -out /etc/nginx/microsoft.csr -subj "/C=US/ST=MN/L=Minneapolis/O=Jamf/OU=Security/CN=stamp2.login.microsoftonline.com"
-              # Signing the CSR with internal CA
-              openssl x509 -req -in /etc/nginx/microsoft.csr -CA /etc/nginx/intermediateCA.pem -CAkey /etc/nginx/intermediateCA.key -CAcreateserial -out /etc/nginx/server.crt -days 365 -sha256 -extfile /etc/nginx/server.ext
-              nginx_header="
-                                              proxy_set_header 'Restrict-Access-To-Tenants' $domain;
-                                              proxy_set_header 'Restrict-Access-Context' $domain;"
-              nginx_proxy_pass="
-                                              proxy_pass https://login.microsoftonline.com;
-                                              proxy_ssl_verify on;
-                                              proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
-                                              proxy_ssl_verify_depth 2;
-                                              proxy_ssl_server_name on;
-                                              proxy_ssl_name login.microsoftonline.com;
-                                              proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
-          fi
+          header_value=$(echo "$domain" | tr -s ' ' ',')
+          nginx_header="
+                                          proxy_set_header 'Restrict-Access-To-Tenants' $header_value;
+                                          proxy_set_header 'Restrict-Access-Context' $header_value;"
+          nginx_proxy_pass="
+                                          proxy_pass https://login.microsoftonline.com;
+                                          proxy_ssl_verify on;
+                                          proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+                                          proxy_ssl_verify_depth 2;
+                                          proxy_ssl_server_name on;
+                                          proxy_ssl_name login.microsoftonline.com;
+                                          proxy_redirect '~*^https?://(?!(?:stamp2\.login\.microsoftonline\.com|login\.microsoftonline-int\.com|login\.microsoftonline-p\.com|login\.microsoftonline\.com|login2\.microsoftonline-int\.com|login2\.microsoftonline\.com|loginex\.microsoftonline-int\.com|loginex\.microsoftonline\.com|stamp2\.login\.microsoftonline-int\.com|login\.microsoft\.com|login\.windows\.net|login\.live\.com)(?::[0-9]+)?(?:/|$))[^/]+(.*)' https://\$host\$1;"
 
           # Create MobileConfig to upload
           root_cert_body=$(openssl base64 -in /etc/nginx/rootCA.pem | tr -d '\n')
@@ -347,6 +322,7 @@ Resources:
 
           echo $nginx_header > /tmp/nginx_header
           echo $nginx_proxy_pass > /tmp/nginx_proxy_pass
+          printf '%s\n' "$nginx_header" > /etc/nginx/tenant_headers.conf
 
           cat <<EOF > /etc/nginx/conf.d/jscproxy.conf
           server {

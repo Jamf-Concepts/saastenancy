@@ -100,45 +100,38 @@ def header_lines(headers, value):
     return [f"proxy_set_header '{h}' {value};" for h in headers]
 
 
-def multi_domain_logic(app):
-    """Single or space-separated list of domains injected as header values."""
-    csr = csr_block(app["csr_label"], app["csr_name"], app["csr_cn"])
-    proxy = proxy_pass_lines(app["upstream_url"], app["ssl_name"], app["san"])
-    indent = lambda text, n: "\n".join(" " * n + l if l else l for l in text.split("\n"))
-    return "\n".join([
-        "# Checking if domain is multiple",
-        "# Check if the string contains a space and if so convert to array",
-        'if echo "$domain" | grep -q " "; then',
-        '    echo "Multiple Domains splitting into Array" > /tmp/log.txt',
-        "    # If it does, split the string into an array using IFS and read",
-        "    IFS=' ' read -r -a array <<< \"$domain\"",
-        "",
-        "    # Loop through the array and append each element to the new variable",
-        '    for element in "${!array[@]}"',
-        "    do",
-        indent(csr, 8),
-        indent(shell_string("nginx_header", header_lines(app["headers"], "$element"), append=True), 8),
-        indent(shell_string("nginx_proxy_pass", proxy), 8),
-        "    done",
-        "",
-        "else",
-        indent(csr, 4),
-        indent(shell_string("nginx_header", header_lines(app["headers"], "$domain")), 4),
-        indent(shell_string("nginx_proxy_pass", proxy), 4),
-        "fi",
-    ])
-
-
-def single_tenant_logic(app):
-    """One fixed policy value, no domain list."""
+def tenant_logic(app, prelude, value):
+    """CSR once, then one nginx_header / nginx_proxy_pass assignment."""
     csr = csr_block(app["csr_label"], app["csr_name"], app["csr_cn"])
     proxy = proxy_pass_lines(app["upstream_url"], app["ssl_name"], app["san"])
     return "\n".join([
         csr,
         "",
-        shell_string("nginx_header", header_lines(app["headers"], "$tenant_policy")),
+        *prelude,
+        shell_string("nginx_header", header_lines(app["headers"], value)),
         shell_string("nginx_proxy_pass", proxy),
     ])
+
+
+def multi_domain_logic(app):
+    """Single or space-separated list of domains, sent as one comma-separated header value.
+
+    Every supported header takes a comma-separated list, so a list is joined rather than
+    emitted once per domain (which repeated the header and reassigned proxy_pass per pass).
+    Domain is restricted to [A-Za-z0-9._,-] and spaces by AllowedPattern, so tr is safe here.
+    """
+    return tenant_logic(app, ['header_value=$(echo "$domain" | tr -s \' \' \',\')'], "$header_value")
+
+
+def single_tenant_logic(app):
+    """One fixed policy value, no domain list."""
+    return tenant_logic(app, [], "$tenant_policy")
+
+
+# The primary block gets nginx_header inline; the dedicated blocks include the same lines
+# from a file written at boot, because the domain list is only known on the instance.
+TENANT_HEADERS_FILE = "/etc/nginx/tenant_headers.conf"
+TENANT_HEADERS_INCLUDE = f"include {TENANT_HEADERS_FILE};"
 
 
 def extra_server_block(host, sans, extra_directives=()):
@@ -167,13 +160,16 @@ def extra_server_block(host, sans, extra_directives=()):
 def microsoft_v1_extra_blocks():
     """Hosts served by dedicated server blocks; the primary block proxies login.microsoftonline.com.
 
+    Microsoft's tenant restrictions v1 requires the tenant headers on login.microsoftonline.com,
+    login.microsoft.com and login.windows.net.
+
     login.live.com is the consumer-account endpoint; restrict-msa blocks personal
     Microsoft accounts (without it they bypass the tenant restriction).
     """
     sans = san(*MICROSOFT_SANS)
     blocks = [
-        extra_server_block("login.microsoft.com", sans),
-        extra_server_block("login.windows.net", sans),
+        extra_server_block("login.microsoft.com", sans, [TENANT_HEADERS_INCLUDE]),
+        extra_server_block("login.windows.net", sans, [TENANT_HEADERS_INCLUDE]),
         extra_server_block(
             "login.live.com",
             sans,
@@ -230,6 +226,7 @@ APPS = {
         "extra_init": "extra_server_blocks=''",
         "extra_blocks": microsoft_v1_extra_blocks(),
         "extra_blocks_ref": "$extra_server_blocks",
+        "extra_header_file": f"printf '%s\\n' \"$nginx_header\" > {TENANT_HEADERS_FILE}",
     },
     "microsoft_v2": {
         "description": "Microsoft tenant restrictions (v2 - sec-Restrict-Tenant-Access-Policy header)",
@@ -267,6 +264,7 @@ def render(name, app, base):
         "@@EXTRA_BLOCKS@@": app.get("extra_blocks", ""),
         "@@TENANT_LOGIC@@": app["logic"](app),
         "@@EXTRA_BLOCKS_REF@@": app.get("extra_blocks_ref", ""),
+        "@@EXTRA_HEADER_FILE@@": app.get("extra_header_file", ""),
     }
     out = []
     for line in base.split("\n"):

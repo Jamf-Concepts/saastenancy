@@ -249,6 +249,7 @@ Resources:
 
           echo $nginx_header > /tmp/nginx_header
           echo $nginx_proxy_pass > /tmp/nginx_proxy_pass
+          @@EXTRA_HEADER_FILE@@
 
           cat <<EOF > /etc/nginx/conf.d/jscproxy.conf
           server {
