@@ -89,9 +89,52 @@ Resources:
           ToPort: 80
           CidrIp: 0.0.0.0/0
 
+  # Private bucket the instance uploads the mobileconfig to; the operator reads it with their own credentials.
+  # Retained on stack deletion so a non-empty bucket cannot block the delete; remove it by hand afterwards.
+  ProfileBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: UploadProfile
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${ProfileBucket.Arn}/JSCP_Proxy_Cert.mobileconfig"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
   EC2Instance:
     Type: AWS::EC2::Instance
     Properties:
+      IamInstanceProfile: !Ref InstanceProfile
       Tags:
         - Key: Name
           Value: !Ref AWS::StackName
@@ -266,20 +309,19 @@ Resources:
           sudo chown -R www-data:www-data /var/www/html
           sudo chmod -R 755 /var/www/html
 
+          # Hand the profile to the operator through the private S3 bucket; retry briefly while the instance role propagates
+          for attempt in 1 2 3 4 5 6; do
+            aws s3 cp /var/www/html/JSCP_Proxy_Cert.mobileconfig "s3://${ProfileBucket}/JSCP_Proxy_Cert.mobileconfig" --region "${AWS::Region}" --content-type application/x-apple-aspen-config && break
+            [ "$attempt" -eq 6 ] && { echo "profile upload to S3 failed" >&2; exit 1; }
+            sleep 10
+          done
+
           echo $nginx_header > /tmp/nginx_header
           echo $nginx_proxy_pass > /tmp/nginx_proxy_pass
 
           cat <<EOF > /etc/nginx/conf.d/jscproxy.conf
           server {
               listen 80;
-
-              # Define the specific path for the .mobileconfig file download
-              location = /download {
-                  root /var/www/html; # Update this to the directory containing your .mobileconfig file
-                  default_type application/x-apple-aspen-config; # MIME type for .mobileconfig files.
-                  add_header Content-Disposition "attachment; filename=JSCP_Proxy_Cert.mobileconfig";
-                  try_files /JSCP_Proxy_Cert.mobileconfig =404;
-              }
 
               # Redirect all other traffic from HTTP to HTTPS
               location / {
@@ -336,7 +378,9 @@ Outputs:
   PublicIP:
     Description: The Public IP address of the instance please add this as your JSC custom gateway address
     Value: !GetAtt ElasticIP.PublicIp
+  ProfileBucketName:
+    Description: Private S3 bucket holding the mobile profile
+    Value: !Ref ProfileBucket
   ProfileDownload:
-    Description: Please click and download the mobile profile and then upload to Jamf Pro
-    Value:
-      !Sub "http://${ElasticIP.PublicIp}/download"
+    Description: Run this with your AWS credentials to download the mobile profile, then upload it to Jamf Pro
+    Value: !Sub "aws s3 cp s3://${ProfileBucket}/JSCP_Proxy_Cert.mobileconfig . --region ${AWS::Region}"

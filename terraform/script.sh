@@ -318,8 +318,12 @@ PROFILE
 sudo chown -R www-data:www-data /var/www/html
 sudo chmod -R 755 /var/www/html
 
-profile_b64=$(base64 -w0 /var/www/html/JSCP_Proxy_Cert.mobileconfig)
-aws ssm put-parameter --region '${AwsRegion}' --name '${SsmParameterName}' --type String --value "$profile_b64" --overwrite
+# Hand the profile to the operator through a private S3 bucket; retry briefly while the instance role propagates
+for attempt in 1 2 3 4 5 6; do
+  aws s3 cp /var/www/html/JSCP_Proxy_Cert.mobileconfig 's3://${ProfileBucket}/${ProfileKey}' --region '${AwsRegion}' --content-type application/x-apple-aspen-config && break
+  [ "$attempt" -eq 6 ] && { echo "profile upload to S3 failed" >&2; exit 1; }
+  sleep 10
+done
 
 echo $nginx_header > /tmp/nginx_header
 echo $nginx_proxy_pass > /tmp/nginx_proxy_pass
@@ -331,14 +335,6 @@ cat <<EOFINNER2 > /etc/nginx/conf.d/jscproxy.conf
 server {
     listen 80;
     
-    # Define the specific path for the .mobileconfig file download
-    location = /download {
-        root /var/www/html; # Update this to the directory containing your .mobileconfig file
-        default_type application/x-apple-aspen-config; # MIME type for .mobileconfig files.
-        add_header Content-Disposition "attachment; filename=JSCP_Proxy_Cert.mobileconfig";
-        try_files /JSCP_Proxy_Cert.mobileconfig =404;
-    }
-
     # Redirect all other traffic from HTTP to HTTPS
     location / {
         return 301 https://\$host\$request_uri;
