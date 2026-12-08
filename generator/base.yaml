@@ -115,31 +115,19 @@ Resources:
               Service: ec2.amazonaws.com
             Action: sts:AssumeRole
       Policies:
-        # AmazonSSMManagedInstanceCore minus ssm:GetParameter(s) on *, so a compromised proxy cannot read account parameters
+        # AWS's documented minimum for Session Manager (no Run Command, State Manager or Parameter Store).
+        # These actions do not support resource-level permissions, so Resource must be "*".
         - PolicyName: SessionManager
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action:
-                  - ssm:DescribeAssociation
-                  - ssm:DescribeDocument
-                  - ssm:GetDocument
-                  - ssm:ListAssociations
-                  - ssm:ListInstanceAssociations
-                  - ssm:UpdateAssociationStatus
-                  - ssm:UpdateInstanceAssociationStatus
                   - ssm:UpdateInstanceInformation
                   - ssmmessages:CreateControlChannel
                   - ssmmessages:CreateDataChannel
                   - ssmmessages:OpenControlChannel
                   - ssmmessages:OpenDataChannel
-                  - ec2messages:AcknowledgeMessage
-                  - ec2messages:DeleteMessage
-                  - ec2messages:FailMessage
-                  - ec2messages:GetEndpoint
-                  - ec2messages:GetMessages
-                  - ec2messages:SendReply
                 Resource: "*"
         - PolicyName: UploadProfile
           PolicyDocument:

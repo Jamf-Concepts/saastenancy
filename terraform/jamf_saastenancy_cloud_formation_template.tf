@@ -170,8 +170,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "ProfileBucket" {
   }
 }
 
-# Session Manager access in place of SSH: AmazonSSMManagedInstanceCore minus ssm:GetParameter(s) on *,
-# so a compromised proxy cannot read account parameters
+# Session Manager access in place of SSH. AWS's documented minimum (no Run Command, State Manager or Parameter Store).
+# These actions do not support resource-level permissions, so Resource must be "*".
 resource "aws_iam_role_policy" "SaaSTenancyInstanceSessionManager" {
   name = "SaaSTenancyInstanceSessionManager-${random_id.ssm_suffix.hex}"
   role = aws_iam_role.SaaSTenancyInstanceRole.id
@@ -182,24 +182,11 @@ resource "aws_iam_role_policy" "SaaSTenancyInstanceSessionManager" {
       {
         Effect = "Allow"
         Action = [
-          "ssm:DescribeAssociation",
-          "ssm:DescribeDocument",
-          "ssm:GetDocument",
-          "ssm:ListAssociations",
-          "ssm:ListInstanceAssociations",
-          "ssm:UpdateAssociationStatus",
-          "ssm:UpdateInstanceAssociationStatus",
           "ssm:UpdateInstanceInformation",
           "ssmmessages:CreateControlChannel",
           "ssmmessages:CreateDataChannel",
           "ssmmessages:OpenControlChannel",
           "ssmmessages:OpenDataChannel",
-          "ec2messages:AcknowledgeMessage",
-          "ec2messages:DeleteMessage",
-          "ec2messages:FailMessage",
-          "ec2messages:GetEndpoint",
-          "ec2messages:GetMessages",
-          "ec2messages:SendReply",
         ]
         Resource = "*"
       }

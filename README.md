@@ -73,7 +73,7 @@ The instance uploads the generated `JSCP_Proxy_Cert.mobileconfig` to a private, 
 
 ## Shell access
 
-SSH is not opened by the security group. The instance role includes `AmazonSSMManagedInstanceCore`, so use Session Manager instead:
+SSH is not opened by the security group. The instance role carries only the five actions Session Manager needs (`ssm:UpdateInstanceInformation` and four `ssmmessages:*` channel actions; AWS does not support resource scoping for these), with no wildcard actions and no Parameter Store access. Use Session Manager instead:
 
 ```
 aws ssm start-session --target <InstanceId>
