@@ -1,34 +1,52 @@
 # Variables
 variable "KeyName" {
-  description = "Name of an existing EC2 KeyPair to enable SSH access to the instance"
+  description = "Optional EC2 KeyPair name. Leave empty (recommended); the security group does not open SSH, use SSM Session Manager for shell access."
   type        = string
+  default     = ""
 }
 variable "InstanceType" {
   description = "EC2 instance type"
   type        = string
   default     = "t4g.micro"
 }
-variable "CertificateBody" {
-  description = "The body of the SSL/TLS certificate base64 encoded (leave empty for self signed)"
+variable "TenantDomain" {
+  description = "Tenant domain(s) to restrict sign-in to, injected into the SaaS tenant-restriction header; space separated if multiple"
   type        = string
-}
-variable "CertificatePrivateKey" {
-  description = "The private key of the SSL/TLS certificate base64 encoded (leave empty for self signed)"
-  type        = string
-}
-variable "Domain" {
-  description = "internal domain to add to the header if multiple seperated by space"
-  type        = string
-  default     = "accounts.google.com"
+  default     = "example.com"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._,-]+( [A-Za-z0-9._,-]+)*$", var.TenantDomain))
+    error_message = "TenantDomain must be one or more values separated by single spaces, using only letters, digits, dots, hyphens, underscores and commas."
+  }
+
+  # A SaaS login hostname here would be injected as an allowed tenant, so reject it
+  validation {
+    condition = !anytrue([
+      for d in split(" ", var.TenantDomain) :
+      contains(flatten(values(local.saas_login_hostnames)), lower(d))
+    ])
+    error_message = "TenantDomain must not be a SaaS login hostname (for example accounts.google.com or login.microsoftonline.com)."
+  }
 }
 variable "SaaSApplication" {
   description = "Choose which application to allow for the domain"
   type        = string
   default     = "Google"
+
+  validation {
+    condition     = contains(keys(local.saas_login_hostnames), var.SaaSApplication)
+    error_message = "SaaSApplication must be one of: ${join(", ", keys(local.saas_login_hostnames))}."
+  }
 }
 
 data "aws_vpc" "default" {
   default = true
+}
+
+data "aws_caller_identity" "current" {}
+
+resource "random_id" "ssm_suffix" {
+  byte_length = 8
 }
 
 
@@ -54,14 +72,25 @@ locals {
     "eu-west-2"      = "ami-05e77069ed898709c"
   }
 
+  saas_login_hostnames = {
+    Google    = ["accounts.google.com"]
+    Microsoft = ["login.microsoftonline.com", "login.microsoft.com", "login.windows.net", "login.live.com"]
+    Slack     = ["slack.com"]
+    Dropbox   = ["www.dropbox.com"]
+  }
+
+  profile_bucket = "saastenancy-profile-${random_id.ssm_suffix.hex}"
+  profile_key    = "JSCP_Proxy_Cert.mobileconfig"
+
   init_script = templatefile("${path.module}/script.sh", {
-    SaaSApplication       = var.SaaSApplication
-    Domain                = var.Domain
-    CertificateBody       = var.CertificateBody
-    CertificatePrivateKey = var.CertificatePrivateKey
+    SaaSApplication = var.SaaSApplication
+    TenantDomain    = var.TenantDomain
+    ProfileBucket   = local.profile_bucket
+    ProfileKey      = local.profile_key
+    AwsRegion       = var.aws_region
   })
 
-  domain_array = split(" ", var.Domain)
+  domain_array = local.saas_login_hostnames[var.SaaSApplication]
 }
 
 
@@ -100,14 +129,104 @@ resource "aws_security_group" "InstanceSecurityGroup" {
   }
 }
 
+resource "aws_iam_role" "SaaSTenancyInstanceRole" {
+  name = "SaaSTenancyInstanceRole-${random_id.ssm_suffix.hex}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "ec2.amazonaws.com"
+        }
+      }
+    ]
+  })
+}
+
+# Private bucket the instance uploads the mobileconfig to; the operator reads it with their own credentials
+resource "aws_s3_bucket" "ProfileBucket" {
+  bucket        = local.profile_bucket
+  force_destroy = true
+}
+
+resource "aws_s3_bucket_public_access_block" "ProfileBucket" {
+  bucket                  = aws_s3_bucket.ProfileBucket.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "ProfileBucket" {
+  bucket = aws_s3_bucket.ProfileBucket.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+# Session Manager access in place of SSH. AWS's documented minimum (no Run Command, State Manager or Parameter Store).
+# These actions do not support resource-level permissions, so Resource must be "*".
+resource "aws_iam_role_policy" "SaaSTenancyInstanceSessionManager" {
+  name = "SaaSTenancyInstanceSessionManager-${random_id.ssm_suffix.hex}"
+  role = aws_iam_role.SaaSTenancyInstanceRole.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ssm:UpdateInstanceInformation",
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:CreateDataChannel",
+          "ssmmessages:OpenControlChannel",
+          "ssmmessages:OpenDataChannel",
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "SaaSTenancyInstanceProfilePolicy" {
+  name = "SaaSTenancyInstanceProfilePolicy-${random_id.ssm_suffix.hex}"
+  role = aws_iam_role.SaaSTenancyInstanceRole.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action   = "s3:PutObject"
+        Effect   = "Allow"
+        Resource = "${aws_s3_bucket.ProfileBucket.arn}/${local.profile_key}"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "SaaSTenancyInstanceProfile" {
+  name = "SaaSTenancyInstanceProfile-${random_id.ssm_suffix.hex}"
+  role = aws_iam_role.SaaSTenancyInstanceRole.name
+}
+
 resource "aws_instance" "SaaSTenancyNginx" {
   instance_type          = var.InstanceType
   vpc_security_group_ids = [aws_security_group.InstanceSecurityGroup.id]
-  key_name               = var.KeyName
+  key_name               = var.KeyName != "" ? var.KeyName : null
   ami                    = local.region_amis[var.aws_region]
   subnet_id              = var.SubnetId
   user_data_base64       = base64gzip(local.init_script)
+  iam_instance_profile   = aws_iam_instance_profile.SaaSTenancyInstanceProfile.name
 
+  metadata_options {
+    http_tokens = "required"
+  }
 
   tags = {
     Name = "SaaSTenancyNginx"
