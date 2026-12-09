@@ -49,9 +49,9 @@ Mappings:
 
 Parameters:
   KeyName:
-    Description: Name of an existing EC2 KeyPair to enable SSH access to the instance
-    Type: AWS::EC2::KeyPair::KeyName
-    ConstraintDescription: Must be the name of an existing EC2 KeyPair.
+    Description: Optional EC2 KeyPair name. Leave empty (recommended); the security group does not open SSH, use SSM Session Manager for shell access.
+    Type: String
+    Default: ""
   InstanceType:
     Description: EC2 instance type
     Type: String
@@ -67,6 +67,9 @@ Parameters:
   SubnetId:
     Description: Subnet Id where the instance will be launched
     Type: AWS::EC2::Subnet::Id
+
+Conditions:
+  HasKeyName: !Not [!Equals [!Ref KeyName, ""]]
 
 Resources:
   InstanceSecurityGroup:
@@ -112,6 +115,20 @@ Resources:
               Service: ec2.amazonaws.com
             Action: sts:AssumeRole
       Policies:
+        # AWS's documented minimum for Session Manager (no Run Command, State Manager or Parameter Store).
+        # These actions do not support resource-level permissions, so Resource must be "*".
+        - PolicyName: SessionManager
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
         - PolicyName: UploadProfile
           PolicyDocument:
             Version: '2012-10-17'
@@ -136,7 +153,7 @@ Resources:
       InstanceType: !Ref InstanceType
       SecurityGroupIds:
         - !Ref InstanceSecurityGroup
-      KeyName: !Ref KeyName
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref "AWS::NoValue"]
       ImageId: !FindInMap [RegionAMIs, !Ref "AWS::Region", AMI]
       SubnetId: !Ref SubnetId
       MetadataOptions:
